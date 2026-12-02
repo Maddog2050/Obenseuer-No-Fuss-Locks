@@ -3,7 +3,8 @@
   <PropertyGroup>
     <!-- Unity 6 Mono exposes the .NET Standard 2.1 API surface; net6.0+ assemblies don't load there. -->
     <TargetFramework>netstandard2.1</TargetFramework>
-    <AssemblyName>NoFussLocks</AssemblyName>
+    <AssemblyName Condition="'$(LoaderTarget)' == 'BepInEx5'">NoFussLocks.BepInEx5</AssemblyName>
+    <AssemblyName Condition="'$(LoaderTarget)' == 'BepInEx6'">NoFussLocks</AssemblyName>
     <RootNamespace>NoFussLocks</RootNamespace>
     <Description>Replaces the lockpicking, safe and keypad minigames with a yes/no prompt that always succeeds.</Description>
     <Authors>Maddog2050</Authors>
@@ -27,9 +28,19 @@
     <PackageReference Include="BepInEx.AssemblyPublicizer.MSBuild" Version="0.4.3" PrivateAssets="all" />
   </ItemGroup>
 
-  <ItemGroup>
+  <PropertyGroup Condition="'$(LoaderTarget)' == 'BepInEx6'">
+    <DefineConstants>$(DefineConstants);BEPINEX6</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(LoaderTarget)' == 'BepInEx5'">
+    <Reference Include="$(BepInExCore)/BepInEx.dll" Private="false" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(LoaderTarget)' == 'BepInEx6'">
     <Reference Include="$(BepInExCore)/BepInEx.Core.dll" Private="false" />
     <Reference Include="$(BepInExCore)/BepInEx.Unity.Mono.dll" Private="false" />
+  </ItemGroup>
+
+  <ItemGroup>
     <Reference Include="$(BepInExCore)/0Harmony.dll" Private="false" />
 
     <Reference Include="$(ManagedDir)/Assembly-CSharp.dll" Publicize="true" Private="false" />
@@ -39,6 +50,17 @@
     <Reference Include="$(ManagedDir)/UnityEngine.InputLegacyModule.dll" Private="false" />
     <Reference Include="$(ManagedDir)/UnityEngine.TextRenderingModule.dll" Private="false" />
   </ItemGroup>
+
+  <Target Name="CheckLoaderReferences" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="'$(LoaderTarget)' != 'BepInEx5' And '$(LoaderTarget)' != 'BepInEx6'"
+           Text="LoaderTarget must be BepInEx5 or BepInEx6." />
+    <Error Condition="'$(LoaderTarget)' == 'BepInEx5' And !Exists('$(BepInExCore)/BepInEx.dll')"
+           Text="BepInEx.dll was not found in '$(BepInExCore)'. Set BepInEx5Core or pass -p:BepInExCore to point to your BepInEx 5 core folder." />
+    <Error Condition="'$(LoaderTarget)' == 'BepInEx6' And (!Exists('$(BepInExCore)/BepInEx.Core.dll') Or !Exists('$(BepInExCore)/BepInEx.Unity.Mono.dll'))"
+           Text="BepInEx 6 Unity Mono assemblies were not found in '$(BepInExCore)'. Set BepInEx6Core or pass -p:BepInExCore to point to your BepInEx 6 Unity Mono core folder." />
+    <Error Condition="!Exists('$(BepInExCore)/0Harmony.dll')"
+           Text="0Harmony.dll was not found in '$(BepInExCore)'." />
+  </Target>
 
   <!-- PluginVersion.Value = $(Version), so the BepInEx plugin version can't drift from the assembly version.
        The Compile item is static (IDEs see it in design-time builds); the target writes the file before compiling. -->

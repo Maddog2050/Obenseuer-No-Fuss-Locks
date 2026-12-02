@@ -2,7 +2,9 @@ using System;
 using BepInEx;
 using BepInEx.Configuration;
 using BepInEx.Logging;
+#if BEPINEX6
 using BepInEx.Unity.Mono;
+#endif
 using HarmonyLib;
 using UnityEngine;
 using UnityEngine.SceneManagement;

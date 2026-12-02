@@ -1,6 +1,6 @@
 # No-Fuss Locks
 
-A BepInEx 6 mod for **Obenseuer** that replaces the lockpicking, safe and keypad minigames with a simple Yes/No prompt.
+A BepInEx mod for **Obenseuer** that replaces the lockpicking, safe and keypad minigames with a simple Yes/No prompt.
 
 Download: [No-Fuss Locks on Nexus Mods](https://www.nexusmods.com/obeseuer/mods/92)
 
@@ -39,14 +39,16 @@ in-game with a config manager mod).
 ## Requirements
 
 - Obenseuer for Windows (Steam). Built and checked against the game's code of early November 2026.
-- [BepInEx 6](https://builds.bepinex.dev/projects/bepinex_be) for Unity Mono (built against 6.0.0-be.790).
+- Either [BepInEx 5.4.23.5](https://github.com/BepInEx/BepInEx/releases/tag/v5.4.23.5) (Windows x64) or
+  [BepInEx 6](https://builds.bepinex.dev/projects/bepinex_be) for Unity Mono (built against 6.0.0-be.790).
 
 ## Installation
 
 **With a mod manager:** install the release zip (`NoFussLocks_<version>.zip`) like any other BepInEx mod.
+The same zip works with either supported BepInEx version.
 
-**By hand:** unpack the zip into the game folder, so that you end up with
-`<Obenseuer>/BepInEx/plugins/NoFussLocks/NoFussLocks.dll`.
+**By hand:** unpack the zip into the game folder. Both `NoFussLocks.dll` and `NoFussLocks.BepInEx5.dll` go in
+`<Obenseuer>/BepInEx/plugins/NoFussLocks/`. BepInEx discovers the DLL built for the installed loader.
 
 To check that it loaded, `BepInEx/LogOutput.log` should contain `No-Fuss Locks <version> loaded`.
 
@@ -55,21 +57,25 @@ mod manager) and the minigames are back.
 
 ## Building from source
 
-You need the .NET SDK (8 or newer), your own copy of the game and BepInEx 6 for Unity Mono. No game or BepInEx files are
+You need the .NET SDK (8 or newer), your own copy of the game and the BepInEx version you want to build for. No game or BepInEx files are
 included in this repository or in the release zip.
 
-1. Copy `local.props.example` to `local.props` and set `GameDir` to your Obenseuer folder. If BepInEx is not inside the
-   game folder (for example when a mod manager keeps it elsewhere), also set `BepInExCore` to its `core` folder.
+1. Copy `local.props.example` to `local.props` and set `GameDir` to your Obenseuer folder. If a mod manager stores
+   the loader separately, set `BepInEx5Core` or `BepInEx6Core` to its `core` folder. An explicit `BepInExCore` overrides
+   the loader-specific setting.
 2. Build:
 
    ```sh
    dotnet build NoFussLocks
+   dotnet build NoFussLocks -p:LoaderTarget=BepInEx5
    ```
 
-   The dll is written to `NoFussLocks/bin/Debug/NoFussLocks.dll`.
+   The default build writes `NoFussLocks/bin/Debug/NoFussLocks.dll` for BepInEx 6. The BepInEx 5 build writes
+   `NoFussLocks/bin/BepInEx5/Debug/NoFussLocks.BepInEx5.dll`.
 
-3. Optional: `dotnet build NoFussLocks -p:Deploy=true` also copies it to `DeployDir` (default
-   `<GameDir>/BepInEx/plugins/NoFussLocks`). Close the game first.
+3. Optional: add `-p:Deploy=true` to the build command to copy its DLL to `DeployDir` (default
+   `<GameDir>/BepInEx/plugins/NoFussLocks`). If your mod manager uses a separate staging folder, set `DeployDir` to
+   the folder where it stores the No-Fuss Locks plugin DLLs. Close the game first.
 
 The version is set in one place, `<Version>` in `NoFussLocks/NoFussLocks.csproj`, and is managed by release-please (see
 below).
@@ -98,6 +104,9 @@ The build on GitHub uses **stripped** copies of the game's dlls (names and signa
 from a private repository; no game file is ever part of this repository or of a release. After a game update, refresh
 them with the `update.sh` script in that repository (its README has the steps), then commit and push it. If the mod
 starts referencing another game or Unity dll, add it to that script's list too.
+
+The release workflow downloads both BepInEx versions from their official archives and verifies each ZIP against a pinned
+SHA-256 before building.
 
 ### Project layout
 

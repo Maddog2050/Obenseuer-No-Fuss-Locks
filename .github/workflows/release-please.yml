@@ -153,6 +153,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    outputs:
+      dual_loader: ${{ steps.build.outputs.dual_loader }}
     env:
       TAG: ${{ needs.release-please.outputs.tag_name }}
       VERSION: ${{ needs.release-please.outputs.version }}
@@ -181,7 +183,7 @@ jobs:
             exit 1
           fi
 
-      # Stripped game/Unity dlls (names and signatures only) and BepInEx; never copied into the build output or zip.
+      # Stripped game/Unity dlls (names and signatures only); never copied into the build output or zip.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ vars.GAME_REFS_REPO }}
@@ -194,23 +196,56 @@ jobs:
           dotnet-version: 8.0.x
 
       - name: Build
-        run: >
-          dotnet build NoFussLocks -c Release -nologo
-          -p:GameDir="$GITHUB_WORKSPACE/game-refs"
-          -p:ManagedDir="$GITHUB_WORKSPACE/game-refs/Managed"
-          -p:BepInExCore="$GITHUB_WORKSPACE/game-refs/BepInEx"
+        id: build
+        run: |
+          set -euo pipefail
+          refs="$GITHUB_WORKSPACE/game-refs"
+          loaders="$RUNNER_TEMP/nofusslocks-loaders"
+          mkdir -p "$loaders"
+          download_loader() {
+            local name=$1 url=$2 sha256=$3
+            local archive="$loaders/$name.zip"
+            curl -fsSL --retry 3 -o "$archive" "$url"
+            printf '%s  %s\n' "$sha256" "$archive" | sha256sum -c
+            unzip -q "$archive" 'BepInEx/core/*' -d "$loaders/$name"
+          }
+
+          download_loader bepinex6 \
+            'https://builds.bepinex.dev/projects/bepinex_be/790/BepInEx-Unity.Mono-win-x64-6.0.0-be.790%2B4e98359.zip' \
+            5f67c366302521e36785dc5e0fcdc088c1714384907288dc49ad7787a90a6d5a
+          dotnet build NoFussLocks -c Release -nologo \
+            -p:ManagedDir="$refs/Managed" -p:BepInExCore="$loaders/bepinex6/BepInEx/core"
+
+          # Older tags still use the original single-DLL format when rebuilt by hand.
+          if [ "$(dotnet msbuild NoFussLocks/NoFussLocks.csproj -getProperty:LoaderTarget)" = BepInEx6 ]; then
+            download_loader bepinex5 \
+              'https://github.com/BepInEx/BepInEx/releases/download/v5.4.23.5/BepInEx_win_x64_5.4.23.5.zip' \
+              82f9878551030f54657792c0740d9d51a09500eeae1fba21106b0c441e6732c4
+            dotnet build NoFussLocks -c Release -nologo -p:LoaderTarget=BepInEx5 \
+              -p:ManagedDir="$refs/Managed" -p:BepInExCore="$loaders/bepinex5/BepInEx/core"
+            echo "dual_loader=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "dual_loader=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Package
+        env:
+          DUAL_LOADER: ${{ steps.build.outputs.dual_loader }}
         run: |
           set -euo pipefail
           dir=stage/BepInEx/plugins/NoFussLocks
           mkdir -p "$dir"
           cp NoFussLocks/bin/Release/NoFussLocks.dll LICENSE README.md "$dir/"
+          files=(LICENSE NoFussLocks.dll README.md)
+          if [ "$DUAL_LOADER" = true ]; then
+            cp NoFussLocks/bin/BepInEx5/Release/NoFussLocks.BepInEx5.dll "$dir/"
+            files+=(NoFussLocks.BepInEx5.dll)
+          fi
           (cd stage && zip -r -X "../$ZIP_FILE" BepInEx)
           unzip -tq "$ZIP_FILE"
           # The zip may only contain the mod's own files.
           unzip -Z1 "$ZIP_FILE" | grep -v '/$' | sort > actual.txt
-          printf '%s\n' LICENSE NoFussLocks.dll README.md | sed 's#^#BepInEx/plugins/NoFussLocks/#' | sort > expected.txt
+          printf '%s\n' "${files[@]}" | sed 's#^#BepInEx/plugins/NoFussLocks/#' | sort > expected.txt
           diff -u expected.txt actual.txt
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -286,6 +321,7 @@ jobs:
       RELEASE_ID: ${{ needs.release-please.outputs.release_id }}
       ZIP_FILE: NoFussLocks_${{ needs.release-please.outputs.version }}.zip
       REPLACE_ASSET: ${{ inputs.replace_asset == true }}
+      DUAL_LOADER: ${{ needs.build.outputs.dual_loader }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -342,7 +378,9 @@ jobs:
           fi
           unzip -tq released.zip
           unzip -Z1 released.zip | grep -v '/$' | sort > actual.txt
-          printf '%s\n' LICENSE NoFussLocks.dll README.md | sed 's#^#BepInEx/plugins/NoFussLocks/#' | sort > expected.txt
+          files=(LICENSE NoFussLocks.dll README.md)
+          if [ "$DUAL_LOADER" = true ]; then files+=(NoFussLocks.BepInEx5.dll); fi
+          printf '%s\n' "${files[@]}" | sed 's#^#BepInEx/plugins/NoFussLocks/#' | sort > expected.txt
           diff -u expected.txt actual.txt
 
           others=$(gh api "repos/$repo/releases/$RELEASE_ID/assets" --paginate --jq ".[] | select(.name != \"$ZIP_FILE\") | .name")
@@ -363,7 +401,7 @@ jobs:
   # After the GitHub release is public. A failure here leaves GitHub published and Nexus behind: re-run the failed
   # job, or run the workflow by hand with the tag.
   nexus:
-    needs: [release-please, github-release]
+    needs: [release-please, build, github-release]
     if: >-
       !cancelled() && needs.github-release.result == 'success' && vars.NEXUS_FILE_ID != ''
     runs-on: ubuntu-latest
@@ -377,6 +415,7 @@ jobs:
       ZIP_FILE: NoFussLocks_${{ needs.release-please.outputs.version }}.zip
       NEXUS_API_KEY: ${{ secrets.NEXUSMODS_API_KEY }}
       NEXUS_FILE_ID: ${{ vars.NEXUS_FILE_ID }}
+      DUAL_LOADER: ${{ needs.build.outputs.dual_loader }}
     steps:
       # The zip exactly as published on GitHub, so both sites offer the same file.
       - name: Download the released zip
@@ -384,7 +423,9 @@ jobs:
           set -euo pipefail
           gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p "$ZIP_FILE"
           unzip -Z1 "$ZIP_FILE" | grep -v '/$' | sort > actual.txt
-          printf '%s\n' LICENSE NoFussLocks.dll README.md | sed 's#^#BepInEx/plugins/NoFussLocks/#' | sort > expected.txt
+          files=(LICENSE NoFussLocks.dll README.md)
+          if [ "$DUAL_LOADER" = true ]; then files+=(NoFussLocks.BepInEx5.dll); fi
+          printf '%s\n' "${files[@]}" | sed 's#^#BepInEx/plugins/NoFussLocks/#' | sort > expected.txt
           diff -u expected.txt actual.txt
 
       # Nexus has no way to make an upload idempotent; skipping a version number it already has keeps re-runs from
