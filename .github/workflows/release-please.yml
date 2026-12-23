@@ -15,16 +15,16 @@
 #    and the run fails. Recover by re-running the failed jobs, or by running the workflow by hand with the tag.
 #
 # Running it by hand (Actions -> release-please -> Run workflow) with a tag, e.g. v0.1.0, redoes steps 2-5 for that
-# existing release, using this workflow from the branch you pick (normally main) on the tag's source:
+# existing release, using this workflow from main on the tag's source:
 #   - draft release (e.g. a failed automatic run): the zip is (re)attached and the release published.
 #   - public release: never retagged or unpublished. A missing zip is attached; an existing one is kept (and checked)
 #     unless "replace_asset" is ticked. The Nexus upload is skipped if Nexus already has a version with this number.
 # Without a tag it runs release-please, e.g. to recreate a closed release PR.
 #
-# Repository settings this needs (Settings -> Secrets and variables -> Actions):
-#   secret   GAME_REFS_TOKEN    read-only token for the private refs repo (fine-grained PAT, Contents: read)
+# Restrict the build and production environments to the main branch. Keep variables at repository level.
+#   build environment secret       GAME_REFS_TOKEN    read-only token for the private refs repo (fine-grained PAT, Contents: read)
 #   variable GAME_REFS_REPO     the private refs repo, e.g. Maddog2050/Obenseuer-GameRefs
-#   secret   NEXUSMODS_API_KEY  Nexus Mods API key (https://www.nexusmods.com/settings/api-keys)
+#   production environment secret  NEXUSMODS_API_KEY  Nexus Mods API key (https://www.nexusmods.com/settings/api-keys)
 #   variable NEXUS_FILE_ID      file ID of the main file on the Nexus page; the Nexus upload is skipped while unset
 #   variable NEXUS_MOD_ID       global mod ID (Files tab -> Advanced; not the 92 in the page URL), used to check that
 #                               the file belongs to the mod and for the changelog; both are skipped while unset
@@ -57,6 +57,7 @@ concurrency:
 
 jobs:
   release-please:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -135,6 +136,15 @@ jobs:
             exit 1
           fi
 
+          # Manual rebuilds must use a commit reachable from main when this run started.
+          if [ -n "$INPUT_TAG" ]; then
+            status=$(gh api "repos/$repo/compare/$sha...$GITHUB_SHA?per_page=1" --jq .status)
+            case "$status" in
+              ahead|identical) ;;
+              *) echo "::error::$tag is outside main history"; exit 1 ;;
+            esac
+          fi
+
           if [ -z "$INPUT_TAG" ] && [ "$draft" != true ]; then
             echo "::warning::release-please published $tag directly instead of as a draft; check \"draft\" in release-please-config.json"
           fi
@@ -148,6 +158,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
   build:
+    environment: build
     needs: release-please
     if: needs.release-please.outputs.build == 'true'
     runs-on: ubuntu-latest
@@ -257,17 +268,19 @@ jobs:
 
   # Checks the Nexus configuration before anything is uploaded, so a known problem fails while the release is a draft.
   nexus-preflight:
+    environment: production
     needs: release-please
     if: needs.release-please.outputs.build == 'true' && vars.NEXUS_FILE_ID != ''
     runs-on: ubuntu-latest
     permissions: {}
     env:
-      NEXUS_API_KEY: ${{ secrets.NEXUSMODS_API_KEY }}
       NEXUS_FILE_ID: ${{ vars.NEXUS_FILE_ID }}
       NEXUS_MOD_ID: ${{ vars.NEXUS_MOD_ID }}
       VERSION: ${{ needs.release-please.outputs.version }}
     steps:
       - name: Check the Nexus Mods API key and IDs
+        env:
+          NEXUS_API_KEY: ${{ secrets.NEXUSMODS_API_KEY }}
         run: |
           set -euo pipefail
           if [ -z "$NEXUS_API_KEY" ]; then
@@ -401,6 +414,7 @@ jobs:
   # After the GitHub release is public. A failure here leaves GitHub published and Nexus behind: re-run the failed
   # job, or run the workflow by hand with the tag.
   nexus:
+    environment: production
     needs: [release-please, build, github-release]
     if: >-
       !cancelled() && needs.github-release.result == 'success' && vars.NEXUS_FILE_ID != ''
@@ -413,7 +427,6 @@ jobs:
       RELEASE_ID: ${{ needs.release-please.outputs.release_id }}
       VERSION: ${{ needs.release-please.outputs.version }}
       ZIP_FILE: NoFussLocks_${{ needs.release-please.outputs.version }}.zip
-      NEXUS_API_KEY: ${{ secrets.NEXUSMODS_API_KEY }}
       NEXUS_FILE_ID: ${{ vars.NEXUS_FILE_ID }}
       DUAL_LOADER: ${{ needs.build.outputs.dual_loader }}
     steps:
@@ -432,6 +445,8 @@ jobs:
       # adding the same release twice (and appending the changelog twice). An older version than the newest one on
       # Nexus (a recovery of an old tag) is skipped too, as it would replace the newer file and mod version.
       - name: Check whether Nexus already has this version
+        env:
+          NEXUS_API_KEY: ${{ secrets.NEXUSMODS_API_KEY }}
         id: nexus
         run: |
           set -euo pipefail
