@@ -1,0 +1,51 @@
+name: Check release access
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  refs:
+    if: github.ref == 'refs/heads/main'
+    environment: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Verify private repository contents access
+        env:
+          TOKEN: ${{ secrets.GAME_REFS_TOKEN }}
+          REPO: ${{ vars.GAME_REFS_REPO }}
+        run: |
+          set -euo pipefail
+          [[ -n "$TOKEN" && "$REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]
+          github() {
+            curl -fsS --max-time 30 -H "Authorization: Bearer $TOKEN" "https://api.github.com/repos/$REPO$1"
+          }
+          github "" | jq -e '.private == true' >/dev/null
+          github /contents | jq -e 'type == "array" and length > 0' >/dev/null
+          echo "Confirmed read access to the private game references."
+
+  nexus:
+    if: github.ref == 'refs/heads/main'
+    environment: production
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Validate Nexus key and file association without uploading
+        env:
+          KEY: ${{ secrets.NEXUSMODS_API_KEY }}
+          FILE_ID: ${{ vars.NEXUS_FILE_ID }}
+          MOD_ID: ${{ vars.NEXUS_MOD_ID }}
+        run: |
+          set -euo pipefail
+          [[ -n "$KEY" && "$FILE_ID" =~ ^[A-Za-z0-9_-]+$ && "$MOD_ID" =~ ^[A-Za-z0-9_-]+$ ]]
+          nexus() {
+            curl -fsS --max-time 30 -H "apikey: $KEY" -H 'User-Agent: release-workflow' "https://api.nexusmods.com/$1"
+          }
+          nexus v1/users/validate.json | jq -e '.user_id != null' >/dev/null
+          echo "Nexus accepted the API key."
+          nexus "v3/mod-files/$FILE_ID" | jq -e '.data != null' >/dev/null
+          nexus "v3/mods/$MOD_ID/files" | jq -e --arg id "$FILE_ID" 'any(.data.mod_files[]; .id == $id)' >/dev/null
+          echo "Confirmed the file belongs to the configured mod."
+          nexus "v3/mod-files/$FILE_ID/versions" | jq -e '.data.versions | type == "array"' >/dev/null
+          echo "Confirmed version history is readable."
